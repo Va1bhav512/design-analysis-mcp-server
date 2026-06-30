@@ -1,0 +1,26 @@
+{
+  "name": "design-analysis-mcp-server",
+  "version": "1.0.0",
+  "description": "MCP server for analyzing design elements in videos and images using vision LLMs and FFMPEG",
+  "type": "module",
+  "bin": {
+    "design-analysis-mcp": "build/index.js"
+  },
+  "files": [
+    "build"
+  ],
+  "scripts": {
+    "build": "tsc && chmod +x build/index.js",
+    "start": "node build/index.js",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.1.0",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.0",
+    "typescript": "^5.8.3"
+  }
+}

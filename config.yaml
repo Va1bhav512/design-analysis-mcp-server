@@ -1,0 +1,35 @@
+# Design Analysis MCP Server Configuration
+# Models are tried in order; if primary fails, backups are used.
+
+models:
+  - provider: openai
+    model: gpt-4o
+    api_key_env: OPENAI_API_KEY
+    priority: 1
+
+  - provider: anthropic
+    model: claude-sonnet-4-20250514
+    api_key_env: ANTHROPIC_API_KEY
+    priority: 2
+
+  - provider: gemini
+    model: gemini-2.5-flash
+    api_key_env: GEMINI_API_KEY
+    priority: 3
+
+# Output directories
+output_dir: ./output
+frames_dir: ./output/frames
+pdf_dir: ./output/pdf
+
+# FFMPEG settings
+ffmpeg:
+  frame_interval_sec: 1.0   # Standard mode: 1 frame per second (for layout/typography)
+  frame_quality: 2           # 2-31, lower = better quality (for PNG frames)
+  scene_threshold: 0.3       # PSNR threshold for scene change detection (0-1, lower = more sensitive)
+
+# Analysis settings
+analysis:
+  max_frames_per_video: 200  # Maximum frames to extract in any mode
+  max_pdf_pages: 50
+  scroll_detection_window: 5 # Frames to look ahead/behind when merging scroll segments
