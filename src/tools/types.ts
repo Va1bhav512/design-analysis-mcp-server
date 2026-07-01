@@ -20,7 +20,7 @@ export const RegionSchema = z.object({
   element_description: z
     .string()
     .optional()
-    .describe("Text description of what element this region contains (e.g. 'hero heading', 'sign-up button')"),
+    .describe("Text description of what element this region contains"),
 });
 
 export type Reference = z.infer<typeof ReferenceSchema>;
@@ -40,5 +40,3 @@ export function makeError(
 ): ToolError {
   return { error: true, code, message, details };
 }
-
-

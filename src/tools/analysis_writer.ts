@@ -1,0 +1,154 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { log } from "../logger.js";
+
+export interface AnalysisFiles {
+  /** Directory where files were written */
+  output_dir: string;
+  /** Paths to each written file */
+  files: Record<string, string>;
+}
+
+/**
+ * Write analysis results to separate markdown files in an `analysis/` directory.
+ *
+ * Produces:
+ *   analysis/summary.md        — concise: most memorable techniques, top ideas, confidence report
+ *   analysis/layout.md         — grid, spacing, composition, hierarchy
+ *   analysis/motion.md         — animations, transitions, timing
+ *   analysis/typography.md     — fonts, type scale, text animations
+ *   analysis/interaction.md    — interaction philosophy, design uniqueness
+ *   analysis/implementation.md — design tokens, component specs, implementation notes
+ */
+export function writeAnalysisFiles(
+  sourceName: string,
+  layers: {
+    layout?: Record<string, unknown>;
+    typography?: Record<string, unknown>;
+    motion?: Record<string, unknown>;
+    scroll?: Record<string, unknown>;
+    uniqueness?: Record<string, unknown>;
+    implementation?: Record<string, unknown>;
+    critique?: Record<string, unknown>;
+    comparison?: Record<string, unknown>;
+    assets?: Record<string, unknown>;
+  }
+): AnalysisFiles {
+  const outputDir = resolve("analysis", sanitizeName(sourceName));
+  mkdirSync(outputDir, { recursive: true });
+
+  const files: Record<string, string> = {};
+
+  function writeSection(name: string, title: string, data: unknown) {
+    if (!data) return;
+    const path = join(outputDir, name);
+    const md = formatAsMarkdown(title, data);
+    writeFileSync(path, md, "utf-8");
+    files[name] = path;
+    log.info("Wrote analysis file", { path });
+  }
+
+  // Summary (always written if anything exists)
+  writeSection("summary.md", "Design Analysis Summary", buildSummary(layers));
+
+  // Layer files
+  writeSection("layout.md", "Layout Analysis", layers.layout);
+  writeSection("typography.md", "Typography Analysis", layers.typography);
+  writeSection("motion.md", "Motion & Animation Analysis", layers.motion);
+  writeSection("interaction.md", "Interaction Philosophy & Design Uniqueness", layers.uniqueness);
+  writeSection("implementation.md", "Implementation Specifications", layers.implementation);
+
+  log.info("All analysis files written", { outputDir, fileCount: Object.keys(files).length });
+
+  return { output_dir: outputDir, files };
+}
+
+function sanitizeName(name: string): string {
+  return name
+    .replace(/[^a-zA-Z0-9_\-./]/g, "_")
+    .replace(/\.\w+$/, "")
+    .replace(/[^a-zA-Z0-9_\-]/g, "_")
+    .toLowerCase()
+    .slice(0, 64);
+}
+
+function buildSummary(layers: {
+  layout?: Record<string, unknown>;
+  typography?: Record<string, unknown>;
+  motion?: Record<string, unknown>;
+  scroll?: Record<string, unknown>;
+  uniqueness?: Record<string, unknown>;
+  implementation?: Record<string, unknown>;
+  critique?: Record<string, unknown>;
+  comparison?: Record<string, unknown>;
+  assets?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const summary: Record<string, unknown> = {};
+
+  // Pull key insights from uniqueness if available
+  const u = layers.uniqueness;
+  if (u) {
+    const ud = u as Record<string, unknown>;
+    if (ud.design_uniqueness) {
+      const du = ud.design_uniqueness as Record<string, unknown>;
+      summary.thirty_second_test = du.thirty_second_test || [];
+      summary.most_recognizable_element = du.most_recognizable_element || null;
+      summary.interaction_philosophy = du.interaction_philosophy || null;
+      const ideas = du.ideas_worth_borrowing;
+      summary.ideas_worth_borrowing = Array.isArray(ideas) ? ideas.slice(0, 5) : [];
+      summary.design_influences = du.design_influences || [];
+    }
+  }
+
+  // Pull motion highlights
+  const m = layers.motion;
+  if (m) {
+    const md = m as Record<string, unknown>;
+    summary.motion_principles = md.motion_principles || [];
+    const anims = md.animations;
+    summary.animation_count = Array.isArray(anims) ? anims.length : 0;
+  }
+
+  // Confidence report
+  const confidenceReport: Record<string, number | null> = {};
+  if (u) {
+    const ud = u as Record<string, unknown>;
+    const du = ud.design_uniqueness as Record<string, unknown> || {};
+    const cs = du.confidence_summary as Record<string, unknown> || {};
+    for (const [k, v] of Object.entries(cs)) {
+      confidenceReport[`uniqueness.${k}`] = v as number;
+    }
+  }
+  summary.confidence_report = confidenceReport;
+  summary.files_written = [
+    "summary.md",
+    "layout.md",
+    "typography.md",
+    "motion.md",
+    "interaction.md",
+    "implementation.md",
+  ];
+
+  return summary;
+}
+
+function formatAsMarkdown(title: string, data: unknown): string {
+  const lines: string[] = [];
+  lines.push(`# ${title}`);
+  lines.push("");
+  lines.push(`_Generated by design-analysis-mcp at ${new Date().toISOString()}_`);
+  lines.push("");
+
+  if (typeof data === "string") {
+    lines.push(data);
+  } else if (data && typeof data === "object") {
+    lines.push("```json");
+    lines.push(JSON.stringify(data, null, 2));
+    lines.push("```");
+  } else {
+    lines.push(String(data));
+  }
+
+  lines.push("");
+  return lines.join("\n");
+}

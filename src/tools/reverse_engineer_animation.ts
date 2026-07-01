@@ -9,113 +9,85 @@ import {
 } from "../analyzers/video_to_frames.js";
 import { Reference, Region, makeError } from "./types.js";
 
-const FIND_ANIMATIONS_PROMPT = `You are a frontend engineer reverse-engineering every visible animation from sequential video frames.
+const FIND_ANIMATIONS_PROMPT = `You are reverse-engineering every animation from sequential video frames (~15 fps).
 
-These frames are from a screen recording at ~10-15 fps. Your task: identify EVERY animation, no matter how subtle.
+CRITICAL: Always distinguish between what you SEE and what you INFER.
 
-For each animation, provide:
-1. target_element — exact description (e.g. "hero heading 'Build Faster' text", "sign-up button", "card #2 in grid")
-2. trigger — on-load, on-scroll, on-hover, on-click, on-viewport-enter, continuous, unknown
-3. animation_type — per-character, per-word, per-line, fade-in, slide-up, slide-down, slide-left, slide-right, scale-in, blur-in, typewriter, mask-reveal, slot-machine, split-flap, rotation, bounce, spring, parallax, sticky, morph, gradient-shift, unknown
-4. estimated pixel region — where on screen does this animation happen? Give approximate x, y, width, height
-5. properties — which visual properties change?
-6. timing — duration ms, delay ms, stagger ms between items, stagger direction
-7. easing estimate
+HIGH CONFIDENCE observations (things you can actually see):
+- Direction something moves (up, down, left, right, fade in/out)
+- Whether multiple items animate in sequence (stagger)
+- Whether something appears/disappears
+- Relative timing from frame count
 
-Be exhaustive. If you see 5 animations, list all 5. Missing one means the engineer won't know to implement it.
+LOW CONFIDENCE inferences (guess with alternatives):
+- Exact CSS property names (translateY vs clip-path both look like vertical movement)
+- Exact pixel values
+- Exact easing curves
+- Specific font names
 
-Return **valid JSON only** with this structure:
+For each animation:
+1. DESCRIBE the visual effect first (what it looks like)
+2. HYPOTHESIZE the mechanism (with confidence score)
+3. LIST alternative mechanisms that could produce the same visual effect
+4. ESTIMATE timing from frame count (at 15fps, N frames ≈ N/15 seconds)
+
+Return **valid JSON only**:
 {
   "animations": [{
-    "target_element": "Hero heading 'Build something amazing'",
+    "target_element": "Hero headline",
     "trigger": "on-load",
-    "animation_type": "per-character slot-machine",
-    "estimated_region": {"x": 100, "y": 200, "width": 600, "height": 80},
-    "properties_changed": ["translateY", "opacity", "scale"],
-    "timing_summary": "800ms total, each char staggered by 60ms left-to-right",
-    "duration_ms": 800,
-    "delay_ms": 200,
-    "stagger_ms": 60,
-    "easing_estimate": "overshoot cubic-bezier(0.16, 1, 0.3, 1)"
+    "visual_description": "Characters tumble vertically from above into position one by one, left to right. Each settles with a small bounce. Effect reads like a mechanical counter or slot machine.",
+    "mechanism_hypothesis": "Each character independently animated with translateY from above, opacity fade, and overshoot bounce",
+    "mechanism_confidence": 0.75,
+    "alternative_mechanisms": [
+      "Vertical clip-path reveal on each character (0.15)",
+      "Mask gradient animation (0.05)",
+      "scaleY from 0 to 1 with translateY (0.05)"
+    ],
+    "estimated_region": {"x": 80, "y": 160, "width": 700, "height": 80},
+    "timing": {"duration_ms": 400, "confidence": 0.6, "per_item": true, "stagger_ms": 50, "stagger_direction": "left-to-right"},
+    "properties": [{"property": "vertical position", "observed": "drops from above, overshoots, settles", "confidence": 0.75}],
+    "easing_guess": "spring-like overshoot, possibly cubic-bezier with bounce",
+    "easing_confidence": 0.3
   }]
 }`;
 
-const ANIMATION_DEEP_DIVE_PROMPT = `You are a senior frontend engineer reverse-engineering EXACTLY ONE animation from cropped sequential frames.
+const ANIMATION_DEEP_DIVE_PROMPT = `You are reverse-engineering EXACTLY ONE animation from CROPPED sequential frames.
 
-These frames are CROPPED to show ONLY the animated element. Ignore everything else.
+PRINCIPLE: Describe what you see, then hypothesize mechanisms with confidence.
 
-Your job: surgically reverse-engineer every implementation detail.
+The frames are CROPPED to show ONLY the animated element.
 
-1. Target element — what exactly is being animated? Full text content if text.
+Step 1 — Visual effect description (HIGH confidence):
+What does this look like? Be precise and descriptive:
+- "Each character drops vertically from above, overshoots below its final position, then bounces up to rest"
+- "The entire element fades in while scaling up from 0.9x to 1.0x"
+- "Text is revealed by a horizontal wipe from left to right"
 
-2. Animation mechanism — HOW does this work? Be extremely specific:
-   - Per-character? Each letter moves independently? How many characters?
-   - Per-word? Each word?
-   - Container-level? Whole element at once?
-   - Mask/clip reveal? Text is masked and revealed?
-   - Typewriter? Characters appear one at a time at cursor position?
-   - Slot-machine? Characters tumble/scroll vertically into position?
-   - Split-flap? Each character flips/rotates on Y-axis?
-   - Bounce/spring? Element overshoots then settles?
-   - Morph? Shape changes?
+Step 2 — Mechanism hypothesis (MEDIUM confidence):
+What CSS/programming technique could produce this?
+- Hypothesis: "per-character translateY with spring overshoot" confidence: 0.75
+- Alternative: "clip-path reveal on each character" confidence: 0.2
+- Alternative: "scale transform" confidence: 0.05
 
-3. For EACH animated property, estimate exact from/to values:
-   - opacity: from X to Y (e.g. 0→1, 0→0.5→1, 0.5→1)
-   - scale: from X to Y (e.g. 0.8→1, 1→1.05→1)
-   - rotation: from Xdeg to Ydeg
-   - translateX: from Xpx to Ypx or X% to Y%
-   - translateY: from Xpx to Ypx or X% to Y%
-   - blur: from Xpx to Ypx
-   - clip-path: any inset/polygon changes?
-   - transform-origin: where is the transform centered?
+Step 3 — Timing from frames (MEDIUM confidence):
+- At 15fps, count frames from animation start to end
+- "Started at frame 2, completed by frame 14 → ~800ms"
+- Note confidence in timing estimate based on visible start/end frames
 
-4. Timing — estimate from frame count × frame interval:
-   - Total animation duration in ms
-   - Delay before start in ms
-   - Per-element stagger delay (if character/word-level)
-   - Stagger direction: left→right? right→left? center-out? random? top→bottom?
-
-5. Easing — be precise:
-   - CSS named: ease, ease-in, ease-out, ease-in-out, linear?
-   - If custom cubic-bezier, estimate the 4 values (e.g. [0.16, 1, 0.3, 1])
-   - If spring-like: does it overshoot? By how much? (e.g. scale peaks at 1.08 then settles at 1.0)
-   - Is the easing different for different properties? (e.g. opacity uses ease-out, transform uses spring)
-
-6. Implementation suggestion — give a concrete code-level description:
-   - "Wrap each character in <span>, apply CSS animation with per-character custom property --char-index for stagger"
-   - "Use Framer Motion: motion.h1 with initial/ animate variants, staggerChildren: 0.05"
-   - "GSAP timeline: gsap.fromTo(heading.children, {y: 30, opacity: 0}, {y: 0, opacity: 1, stagger: 0.05, ease: 'back.out(1.7)'})"
-   - "CSS @keyframes with animation-delay: calc(var(--i) * 60ms)"
+Step 4 — Implementation suggestion (LOW confidence — always label as such):
+This is a GUESS based on visual similarity. Label clearly:
+"Suggestion: per-character spans with CSS animation and custom property stagger. But this is an educated guess — the actual implementation could differ significantly."
 
 Return **valid JSON only** with this structure:
 {
-  "target_element": "Hero heading text",
-  "animation_type": "per-character slot-machine",
-  "mechanism_description": "Each character independently animates from below with a vertical slide-up. Characters overshoot by ~5px then settle back to resting position. Opacity fades from 0 → 1 concurrently. Characters animate left-to-right with 60ms stagger.",
-  "properties": {
-    "opacity": {"from": 0, "to": 1, "midpoint": null},
-    "scale": {"from": 0.85, "to": 1, "overshoot_to": 1.04},
-    "translate_y": {"from": 40, "to": 0, "unit": "px", "overshoot_to": -5},
-    "blur": null,
-    "clip_path": null,
-    "transform_origin": "50% 50%"
-  },
-  "timing": {
-    "total_duration_ms": 800,
-    "item_duration_ms": 400,
-    "delay_ms": 200,
-    "stagger_ms": 60,
-    "stagger_direction": "left-to-right",
-    "stagger_order": ["B", "u", "i", "l", "d", " ", "F", "a", "s", "t"]
-  },
-  "easing": {
-    "type": "custom-bezier + spring overshoot",
-    "cubic_bezier": [0.16, 1, 0.3, 1],
-    "overshoot": true,
-    "overshoot_amount": "translateY goes 5px past target then settles"
-  },
-  "implementation_suggestion": "Split heading into per-character <span> elements. CSS: @keyframes charSlide { 0% { opacity:0; transform: translateY(40px) scale(0.85); } 60% { transform: translateY(-5px) scale(1.04); } 100% { opacity:1; transform: translateY(0) scale(1); } }. Each span gets animation-delay: calc(var(--char-index) * 60ms). animation: charSlide 0.4s cubic-bezier(0.16,1,0.3,1) both;",
-  "confidence": "high"
+  "target_element": "Hero heading",
+  "visual_effect_description": "Characters tumble vertically from above one-by-one, left to right. Each character drops past its final position by ~3-5px, then bounces back up to settle. Opacity fades from ~0.3→1.0 during the drop.",
+  "mechanism_hypothesis": {"guess": "Per-character translateY with spring overshoot", "confidence": 0.75, "alternatives": [{"mechanism": "Vertical clip-reveal per character", "confidence": 0.15}, {"mechanism": "scaleY + translateY composite", "confidence": 0.1}]},
+  "timing": {"total_duration_ms": 800, "confidence": 0.65, "per_item_duration_ms": 350, "stagger_ms": 50, "stagger_direction": "left-to-right"},
+  "easing": {"feel": "Spring-like, overshoots then settles. Mechanical rather than organic.", "hypothesis": "cubic-bezier(0.16, 1, 0.3, 1) or equivalent spring with tension~300, friction~15", "confidence": 0.35},
+  "implementation_suggestion": {"note": "EDUCATED GUESS — verify against actual source", "suggestion": "Split text into per-character <span> elements. CSS: @keyframes charIn { 0% { transform: translateY(-30px); opacity: 0.3; } 60% { transform: translateY(5px); } 80% { transform: translateY(-2px); } 100% { transform: translateY(0); opacity: 1; } }. Apply animation-delay: calc(var(--char-index) * 50ms). Each character animates with cubic-bezier overshoot."},
+  "confidence_summary": {"visual_effect": 0.9, "mechanism": 0.75, "timing": 0.65, "easing": 0.35, "implementation": 0.4}
 }`;
 
 export async function reverse_engineer_animation(
@@ -124,18 +96,11 @@ export async function reverse_engineer_animation(
   region?: Region,
   element?: string
 ) {
-  log.info("reverse_engineer_animation called", {
-    reference,
-    region,
-    element,
-  });
+  log.info("reverse_engineer_animation called", { reference, region, element });
 
   try {
     if (!existsSync(reference.path)) {
-      return makeError(
-        "FILE_NOT_FOUND",
-        `File not found: ${reference.path}.`
-      );
+      return makeError("FILE_NOT_FOUND", `File not found: ${reference.path}.`);
     }
 
     const ext = extname(reference.path).toLowerCase();
@@ -144,16 +109,16 @@ export async function reverse_engineer_animation(
     if (!videoExts.includes(ext) && !region) {
       return makeError(
         "NOT_A_VIDEO",
-        "reverse_engineer_animation works best with video files. For static images, only limited analysis is possible. Consider reverse_engineer_component for static images."
+        "reverse_engineer_animation works best with video files."
       );
     }
 
-    // If a specific region was provided, jump straight to deep-dive
+    // If specific region provided, skip straight to deep-dive
     if (region) {
       return analyzeSpecificRegion(reference, region, element, visionClient);
     }
 
-    // ── Pass 1: Extract high-FPS frames ──
+    // ── Pass 1: High-FPS frames ──
     const frameResult = video_to_frames(reference.path, "burst", 5);
     const images = readFramesAsBase64(frameResult.frames_dir, 60);
 
@@ -166,11 +131,10 @@ export async function reverse_engineer_animation(
 
     log.info("Pass 1: Finding animations", { frameCount: images.length });
 
-    // ── Pass 1: Find animations via vision ──
     const { result: findResult } = await visionClient.analyzeImages(
       FIND_ANIMATIONS_PROMPT,
       images,
-      "Identify every animation in these sequential frames. Be exhaustive — list ALL animations you see. Return JSON only."
+      "Find every animation. Describe visual effects first (what you SEE), then hypothesize mechanisms with confidence scores. Always include alternatives. Return JSON only."
     );
 
     let foundAnimations: Array<Record<string, unknown>> = [];
@@ -178,36 +142,36 @@ export async function reverse_engineer_animation(
       const parsed = JSON.parse(findResult.match(/\{[\s\S]*\}/)?.[0] ?? "{}");
       foundAnimations = (parsed.animations as Array<Record<string, unknown>>) || [];
     } catch {
-      log.warn("Could not parse animation list from vision", { raw: findResult.slice(0, 200) });
+      log.warn("Could not parse animation list");
     }
 
     if (foundAnimations.length === 0) {
       return {
         animations: [],
         frames_analyzed: images.length,
-        note: "No animations detected. The recording may be static or the motion may be too subtle for the current frame rate.",
+        note: "No animations detected.",
         raw_response: findResult,
         source: reference.path,
       };
     }
 
-    log.info("Found animations", { count: foundAnimations.length, names: foundAnimations.map((a: any) => a.target_element) });
+    log.info("Found animations", { count: foundAnimations.length });
 
-    // ── Pass 2: Deep-dive each animation ──
+    // ── Pass 2: Deep-dive each animation with cropped frames ──
     const deepDivedAnimations = [];
 
-    for (let i = 0; i < foundAnimations.length; i++) {
+    for (let i = 0; i < foundAnimations.length && i < 3; i++) {
       const anim = foundAnimations[i] as any;
       const estRegion = anim.estimated_region;
 
       log.info("Pass 2: Deep-diving animation", {
         index: i,
         target: anim.target_element,
-        region: estRegion,
       });
 
-      if (estRegion && estRegion.width && estRegion.height) {
-        // Crop frames to the estimated region for focused analysis
+      let deepResult = "";
+
+      if (estRegion?.width && estRegion?.height) {
         try {
           const croppedDir = cropFramesToRegion(frameResult.frames_dir, {
             x: Math.max(0, Math.floor(estRegion.x)),
@@ -218,64 +182,52 @@ export async function reverse_engineer_animation(
           const croppedImages = readFramesAsBase64(croppedDir, 40);
 
           if (croppedImages.length > 0) {
-            const { result: deepResult } = await visionClient.analyzeImages(
+            const { result } = await visionClient.analyzeImages(
               ANIMATION_DEEP_DIVE_PROMPT,
               croppedImages,
-              `Focus ONLY on "${anim.target_element}". This is a CROPPED view showing ONLY this element. Reverse-engineer every animation detail. Return JSON only.`
+              `CROPPED view of "${anim.target_element}". Describe its visual effect first, then hypothesize mechanism with confidence. Return JSON only.`
             );
-
-            let detailed = null;
-            try {
-              const jsonMatch = deepResult.match(/\{[\s\S]*\}/);
-              if (jsonMatch) detailed = JSON.parse(jsonMatch[0]);
-            } catch {
-              // fallback
-            }
-
-            if (detailed) {
-              deepDivedAnimations.push({
-                ...detailed,
-                trigger: anim.trigger,
-                first_pass_hints: anim,
-              });
-              continue;
-            }
+            deepResult = result;
           }
         } catch (err) {
-          log.warn("Crop deep-dive failed, falling back to full-frame", {
-            target: anim.target_element,
-            error: String(err),
-          });
+          log.warn("Crop deep-dive failed, using full-frame", { error: String(err) });
         }
       }
 
-      // Fallback: use full frames for deep dive with focused prompt
-      try {
-        const { result: deepResult } = await visionClient.analyzeImages(
-          ANIMATION_DEEP_DIVE_PROMPT,
-          images.slice(0, 40),
-          `Focus EXCLUSIVELY on "${anim.target_element}". Ignore ALL other elements. Only describe this one element's animation. Return JSON only.`
-        );
-        const jsonMatch = deepResult.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const detailed = JSON.parse(jsonMatch[0]);
-          deepDivedAnimations.push({
-            ...detailed,
-            trigger: anim.trigger,
-            first_pass_hints: anim,
-          });
-        } else {
-          deepDivedAnimations.push(anim);
+      if (!deepResult) {
+        try {
+          const { result } = await visionClient.analyzeImages(
+            ANIMATION_DEEP_DIVE_PROMPT,
+            images.slice(0, 40),
+            `Focus ONLY on "${anim.target_element}". Reverse-engineer this single animation. Return JSON only.`
+          );
+          deepResult = result;
+        } catch {
+          // keep first-pass data
         }
-      } catch {
-        deepDivedAnimations.push(anim);
       }
+
+      let detailed: Record<string, unknown> | null = null;
+      try {
+        const jsonMatch = deepResult.match(/\{[\s\S]*\}/);
+        if (jsonMatch) detailed = JSON.parse(jsonMatch[0]);
+      } catch {
+        // parse failed
+      }
+
+      deepDivedAnimations.push({
+        ...(detailed || anim),
+        first_pass_hints: detailed ? anim : undefined,
+        raw_analysis: deepResult || "",
+      });
     }
 
     return {
       animations: deepDivedAnimations,
       frames_analyzed: images.length,
       source: reference.path,
+      confidence_guide:
+        "confidence_summary.visual_effect is most reliable. mechanism and timing are moderately reliable. easing and implementation are low confidence guesses.",
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -284,10 +236,6 @@ export async function reverse_engineer_animation(
   }
 }
 
-/**
- * When a specific region is provided, skip the find-animations pass
- * and go directly to deep-dive analysis of that region.
- */
 async function analyzeSpecificRegion(
   reference: Reference,
   region: Region,
@@ -296,10 +244,8 @@ async function analyzeSpecificRegion(
 ) {
   const frameResult = video_to_frames(reference.path, "burst", 5);
   const croppedDir = cropFramesToRegion(frameResult.frames_dir, {
-    x: region.x,
-    y: region.y,
-    width: region.width,
-    height: region.height,
+    x: region.x, y: region.y,
+    width: region.width, height: region.height,
   });
   const croppedImages = readFramesAsBase64(croppedDir, 60);
 
@@ -308,16 +254,14 @@ async function analyzeSpecificRegion(
   const { result: deepResult } = await visionClient.analyzeImages(
     ANIMATION_DEEP_DIVE_PROMPT,
     croppedImages,
-    `Focus EXCLUSIVELY on "${focusElement}" (region [${region.x}, ${region.y}, ${region.width}x${region.height}]). This is CROPPED to show ONLY this element. Return JSON only.`
+    `CROPPED view of "${focusElement}". Reverse-engineer this single animation. Return JSON only.`
   );
 
   let detailed = null;
   try {
     const jsonMatch = deepResult.match(/\{[\s\S]*\}/);
     if (jsonMatch) detailed = JSON.parse(jsonMatch[0]);
-  } catch {
-    // fallback
-  }
+  } catch {}
 
   return {
     animations: detailed ? [detailed] : [],

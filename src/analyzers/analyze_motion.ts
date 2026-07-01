@@ -2,151 +2,103 @@ import { execSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { log } from "../logger.js";
-import { video_to_frames, readFramesAsBase64, cropFramesToRegion } from "./video_to_frames.js";
+import { readFramesAsBase64 } from "./video_to_frames.js";
 import { VisionClient } from "../vision/client.js";
+
+export interface AnimatedProperty {
+  property: string;
+  observed_direction: string;
+  confidence: number;
+  alternative_explanations: string[];
+}
 
 export interface AnimationDetail {
   target_element: string;
-  trigger: "on-load" | "on-scroll" | "on-hover" | "on-click" | "on-viewport-enter" | "continuous" | "unknown";
-  properties: {
-    opacity: { from: number; to: number } | null;
-    scale: { from: number; to: number } | null;
-    rotation: { from: number; to: number } | null;
-    translate_x: { from: number; to: number; unit: "px" | "%" } | null;
-    translate_y: { from: number; to: number; unit: "px" | "%" } | null;
-    blur: { from: number; to: number } | null;
-    mask: string | null;
-    clip_path: string | null;
-    transform_origin: string | null;
-  };
+  trigger: string;
+  visual_effect_description: string;
+  mechanism_hypothesis: string;
+  mechanism_confidence: number;
+  alternative_mechanisms: string[];
+  observed_properties: AnimatedProperty[];
   timing: {
     duration_ms: number;
-    delay_ms: number;
+    duration_confidence: number;
+    delay_ms: number | null;
     stagger_ms: number | null;
-    stagger_direction: "none" | "forward" | "reverse" | "center-out";
-    easing: string;
-    easing_bezier: [number, number, number, number] | null;
-    spring_tension: number | null;
-    spring_friction: number | null;
+    stagger_direction: string | null;
+    easing_feel: string;
+    easing_hypothesis: string;
+    easing_confidence: number;
   };
-  sequence: string[];
-  attention_purpose: string;
-  implementation_suggestion: string;
-  confidence: "high" | "medium" | "low";
+  sequence_description: string[];
+  purpose: string;
+  implementation_suggestions: string[];
 }
 
 export interface TransitionFrame {
-  frame_index_a: number;
-  frame_index_b: number;
-  transition_type: "fade" | "slide-left" | "slide-right" | "slide-up" | "slide-down" | "zoom-in" | "zoom-out" | "cut" | "complex" | "unknown";
-  duration_sec: number;
-  confidence: number;
+  frame_a: number;
+  frame_b: number;
+  transition_type: string;
 }
 
 export interface MotionAnalysisResult {
+  motion_principles: string[];
   animations: AnimationDetail[];
   transitions: TransitionFrame[];
-  has_parallax: boolean;
-  has_sticky_elements: boolean;
-  has_scroll_triggered: boolean;
-  scroll_animations: string[];
-  micro_interactions: string[];
-  overall_motion_language: string;
+  interaction_philosophy: string;
+  most_memorable_animation: string | null;
   raw_analysis: string;
 }
 
-const FIND_ANIMATIONS_PROMPT = `You are a frontend engineer reverse-engineering animations from sequential video frames.
+const FIND_ANIMATIONS_PROMPT = `You are reverse-engineering animations from sequential video frames (~10 fps).
 
-These frames are from a screen recording of a digital product. Your task is to identify EVERY animation occurring.
+CRITICAL RULES:
+1. Describe what you actually SEE, not what you assume is happening under the hood.
+2. For every observation, distinguish between:
+   - HIGH CONFIDENCE: visible movement direction, opacity change, element appearing/disappearing
+   - LOW CONFIDENCE: exact pixel values, specific CSS properties, exact easing curves
+3. Always list alternative mechanisms when uncertain.
 
-For each animation you spot, provide:
-1. Target element — what is being animated? Be specific (e.g. "hero heading 'Build Faster'", "sign-up button", "card #3 in the features grid", "background gradient")
-2. Trigger — on-load? on-scroll? on-hover? on-viewport-enter? continuous loop?
-3. Animated properties — opacity? scale? rotation? translation? blur? clip-path? mask? Which properties change?
-4. Timing estimate — duration (ms), delay (ms), stagger between items
-5. Easing estimate — ease-in-out? ease-out? cubic-bezier? spring? overshoot?
-6. Sequence — what order do things animate in? Is there a clear choreography?
+PHASE 1 — Identify every animation happening:
+For each animated element:
+a) What does it LOOK like? (descriptive: "slides up from below", "tumbles into position", "fades in with blur")
+b) What triggers it? (page load? scroll? hover? continuous loop?)
+c) Estimated timing from frame count (at 10fps, 5 frames ≈ 500ms)
+d) Sequence order — what animates first? second? third?
+e) Stagger — do multiple items animate in sequence? What's the direction?
 
-Return your analysis as **valid JSON only** with this structure:
+PHASE 2 — For each animation, hypothesize the mechanism:
+- "Looks like translateY (vertical slide) — confidence: 0.8"
+- "Could also be clip-path reveal — confidence: 0.3"
+- "Alternatively could be scale + opacity — confidence: 0.2"
+List alternatives whenever uncertain.
+
+PHASE 3 — Interaction philosophy (high-level):
+- Is the motion architectural or decorative?
+- Does motion serve a purpose (guiding attention, providing feedback) or is it purely aesthetic?
+- What is the overall motion language? (playful, premium, minimal, chaotic, mechanical, organic?)
+
+Return **valid JSON only** with this structure:
 {
+  "motion_principles": ["Architectural motion — elements feel like physical objects", "Staggered reveals guide reading order", "Motion is restrained, used only for emphasis"],
   "animations": [{
     "target_element": "Hero headline 'Build something amazing'",
     "trigger": "on-load",
-    "properties": {"opacity": {"from": 0, "to": 1}, "translate_y": {"from": 30, "to": 0, "unit": "px"}, "scale": null, "rotation": null, "blur": null, "mask": null, "clip_path": null, "transform_origin": "50% 50%"},
-    "timing": {"duration_ms": 600, "delay_ms": 200, "stagger_ms": null, "stagger_direction": "none", "easing": "ease-out", "easing_bezier": null, "spring_tension": null, "spring_friction": null},
-    "sequence": ["Background fades in (0-400ms)", "Heading slides up + fades (200-800ms)", "Subtitle fades in (600-1000ms)", "CTA button scales in (900-1200ms)"],
-    "attention_purpose": "Draw eye to main value proposition first, then supporting text, then action",
-    "implementation_suggestion": "CSS animation with opacity + translateY, stagger children via animation-delay",
-    "confidence": "high"
+    "visual_effect_description": "Text characters appear one by one, each tumbling vertically into place from above. Each character settles with a small bounce. The effect reads like a slot machine or mechanical counter.",
+    "mechanism_hypothesis": "Per-character vertical translateY with overshoot, staggered left-to-right by ~50ms per character",
+    "mechanism_confidence": 0.75,
+    "alternative_mechanisms": ["Vertical clip-reveal with per-character overflow:hidden containers (confidence: 0.2)", "Mask animation revealing characters (confidence: 0.15)", "Individual character keyframe animations (confidence: 0.7)"],
+    "observed_properties": [{"property": "translateY", "observed_direction": "from above to final position, overshoots then settles", "confidence": 0.7, "alternative_explanations": ["clip-path vertical reveal (0.2)", "scale transform (0.1)"]}, {"property": "opacity", "observed_direction": "goes from semi-transparent to fully opaque", "confidence": 0.85, "alternative_explanations": []}],
+    "timing": {"duration_ms": 400, "duration_confidence": 0.65, "delay_ms": 200, "stagger_ms": 50, "stagger_direction": "left-to-right", "easing_feel": "bouncy, overshoots then settles", "easing_hypothesis": "cubic-bezier with overshoot, or spring animation", "easing_confidence": 0.4},
+    "sequence_description": ["Background loads first", "Headline characters animate in sequence (200ms + 50ms per char)", ~800ms total for 12 characters", "Subtitle fades in after headline completes"],
+    "purpose": "Creates a premium, mechanical feel. Each letter arriving deliberately signals craftsmanship.",
+    "implementation_suggestions": ["Split heading into per-character <span> elements", "CSS animation per character with animation-delay: calc(var(--char-index) * 50ms)", "Use translateY(20px) with overshoot to translateY(-3px) at 60%, then translateY(0) at 100%", "Alternative: Framer Motion variants with staggerChildren"]
   }],
-  "has_parallax": false,
-  "has_sticky_elements": false,
-  "has_scroll_triggered": true,
-  "overall_motion_language": "Subtle slide-up + fade, staggered reveal, ~1000ms total sequence"
+  "transitions": [{"frame_a": 0, "frame_b": 5, "transition_type": "scene change (likely cut)"}],
+  "interaction_philosophy": "The animation language is mechanical and deliberate — elements feel engineered rather than decorative. Motion guides attention in a fixed sequence rather than reacting to user input.",
+  "most_memorable_animation": "The slot-machine hero headline. This is the single most distinctive animation — everything else is standard fade/slide.",
+  "raw_analysis": "..."
 }`;
-
-const ANIMATION_DEEP_DIVE_PROMPT = `You are a senior frontend engineer reverse-engineering a single animation with surgical precision.
-
-You are given sequential frames showing ONLY a specific element's animation. Ignore everything else in the original design.
-
-Reverse engineer this single animation exhaustively:
-
-1. Target element — exactly what is this element? Full text content if text.
-2. Animation type — what mechanism drives this? Is it:
-   - per-character? (each letter independently)
-   - per-word? (each word independently)
-   - per-line? (each line of text)
-   - container-based? (whole element as one unit)
-
-3. Transform properties — for each that applies, estimate exact from/to values:
-   - Opacity (0→1, 0→0.5, etc.)
-   - Scale (0.8→1, 1→1.05, etc.)
-   - Rotation (0deg→5deg, etc.)
-   - Translate X (in px or %)
-   - Translate Y (in px or %)
-   - Blur (0px→? or ?→0px)
-   - Mask / Clip path
-   - Transform origin
-
-4. Timing:
-   - Total duration in milliseconds (estimate frame count × frame interval)
-   - Delay before start
-   - Per-item stagger delay (if per-character/per-word)
-   - Stagger direction: left→right? right→left? center-out? random?
-
-5. Easing — be extremely specific:
-   - ease, ease-in, ease-out, ease-in-out?
-   - If custom cubic-bezier, estimate the four values
-   - If spring-like, estimate tension and friction
-   - Does it overshoot? By how much? (e.g. scale overshoots to 1.08 then settles at 1.0)
-
-6. Implementation suggestion — write a short code-like description:
-   - CSS approach: "animation with @keyframes, opacity + transform, per-character spans with animation-delay"
-   - JS approach: "GSAP timeline with stagger, ease: 'back.out(1.7)'"
-   - Library hint: "Framer Motion variants with staggerChildren"
-
-Return your analysis as **valid JSON only** with this structure:
-{
-  "target_element": "Hero heading 'Build something amazing'",
-  "animation_type": "per-character",
-  "properties": {"opacity": {"from": 0, "to": 1}, "scale": {"from": 0.8, "to": 1}, "rotation": null, "translate_x": null, "translate_y": {"from": 20, "to": 0, "unit": "px"}, "blur": null, "mask": null, "clip_path": null, "transform_origin": "50% 50%"},
-  "timing": {"duration_ms": 400, "delay_ms": 100, "stagger_ms": 50, "stagger_direction": "left-to-right", "easing": "cubic-bezier(0.16, 1, 0.3, 1)", "easing_bezier": [0.16, 1, 0.3, 1], "spring_tension": null, "spring_friction": null},
-  "sequence": ["Characters slide up from 20px with opacity 0", "Each character staggered by 50ms left to right", "Each character overshoots translateY by about 5px then settles"],
-  "attention_purpose": "Creates a polished, premium feel for the hero — each letter arriving feels deliberate",
-  "implementation_suggestion": "Split text into <span> per character. Each span: animation: charIn 0.4s cubic-bezier(0.16,1,0.3,1) forwards; animation-delay: calc(var(--char-index) * 50ms). @keyframes charIn { 0% { opacity: 0; transform: translateY(20px) scale(0.8); } 70% { transform: translateY(-5px) scale(1.02); } 100% { opacity: 1; transform: translateY(0) scale(1); } }",
-  "confidence": "high"
-}`;
-
-export async function analyze_motion_from_video(
-  videoPath: string,
-  visionClient: VisionClient,
-  deepAnalysis: boolean = false
-): Promise<MotionAnalysisResult> {
-  log.info("Analyzing motion from video", { videoPath, deepAnalysis });
-
-  const frameResult = video_to_frames(videoPath, "animation");
-  return analyze_motion_from_frames(frameResult.frames_dir, visionClient, deepAnalysis);
-}
 
 export async function analyze_motion_from_frames(
   framesDir: string,
@@ -155,102 +107,27 @@ export async function analyze_motion_from_frames(
 ): Promise<MotionAnalysisResult> {
   log.info("Analyzing motion from frames", { framesDir, deepAnalysis });
 
-  const transitions = detectVideoTransitions(framesDir);
+  const transitions = detectSceneTransitions(framesDir);
   const images = readFramesAsBase64(framesDir, 60);
 
-  // Pass 1: Find all animations
   let visionResult = "";
   if (images.length > 0) {
     try {
       const { result } = await visionClient.analyzeImages(
         FIND_ANIMATIONS_PROMPT,
         images,
-        "Identify every animation and transition occurring in these sequential frames. For each animation, estimate timing, properties, and sequence. Return JSON only."
+        "Reverse-engineer every animation. Describe visual effects FIRST (what you see), then hypothesize mechanisms with confidence scores. Always list alternatives. Return JSON only."
       );
       visionResult = result;
     } catch (err) {
-      log.warn("First-pass motion analysis failed", { error: String(err) });
+      log.warn("Motion analysis vision call failed", { error: String(err) });
     }
   }
 
-  let parsed: Partial<MotionAnalysisResult> = {};
-  try {
-    const jsonMatch = visionResult.match(/\{[\s\S]*\}/);
-    if (jsonMatch) parsed = JSON.parse(jsonMatch[0]);
-  } catch {
-    // use defaults
-  }
-
-  let animations: AnimationDetail[] = parsed.animations || [];
-
-  // Pass 2: Deep dive into each animation if requested
-  if (deepAnalysis && images.length > 0) {
-    animations = await deepDiveAnimations(images, animations, visionClient);
-  }
-
-  return {
-    animations,
-    transitions,
-    has_parallax: parsed.has_parallax || false,
-    has_sticky_elements: parsed.has_sticky_elements || false,
-    has_scroll_triggered: parsed.has_scroll_triggered || false,
-    scroll_animations: parsed.scroll_animations || [],
-    micro_interactions: parsed.micro_interactions || [],
-    overall_motion_language: parsed.overall_motion_language || "See raw analysis",
-    raw_analysis: visionResult,
-  };
+  return parseMotionResponse(visionResult, transitions);
 }
 
-async function deepDiveAnimations(
-  allImages: string[],
-  animations: AnimationDetail[],
-  visionClient: VisionClient
-): Promise<AnimationDetail[]> {
-  const deepened: AnimationDetail[] = [];
-
-  for (let i = 0; i < animations.length && i < 3; i++) {
-    const anim = animations[i];
-    log.info("Deep-dive analyzing animation", {
-      index: i,
-      target: anim.target_element,
-    });
-
-    try {
-      const { result } = await visionClient.analyzeImages(
-        ANIMATION_DEEP_DIVE_PROMPT,
-        allImages.slice(0, 40),
-        `Focus ONLY on the "${anim.target_element}" animation. Ignore all other elements. Describe every animation detail for this element. Return JSON only.`
-      );
-
-      const jsonMatch = result.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        const detailed = JSON.parse(jsonMatch[0]);
-        deepened.push({
-          ...anim,
-          target_element: detailed.target_element || anim.target_element,
-          properties: detailed.properties || anim.properties,
-          timing: detailed.timing || anim.timing,
-          sequence: detailed.sequence || anim.sequence,
-          implementation_suggestion:
-            detailed.implementation_suggestion || anim.implementation_suggestion,
-          confidence: detailed.confidence || anim.confidence,
-        });
-        continue;
-      }
-    } catch (err) {
-      log.warn("Deep-dive failed for animation, keeping first-pass data", {
-        target: anim.target_element,
-        error: String(err),
-      });
-    }
-
-    deepened.push(anim);
-  }
-
-  return deepened;
-}
-
-function detectVideoTransitions(framesDir: string): TransitionFrame[] {
+function detectSceneTransitions(framesDir: string): TransitionFrame[] {
   const files = readdirSync(framesDir)
     .filter((f) => f.endsWith(".png"))
     .sort();
@@ -270,11 +147,9 @@ function detectVideoTransitions(framesDir: string): TransitionFrame[] {
         const psnr = parseFloat(match[1]);
         if (psnr < 30) {
           transitions.push({
-            frame_index_a: i - 1,
-            frame_index_b: i,
+            frame_a: i - 1,
+            frame_b: i,
             transition_type: psnr < 15 ? "cut" : "fade",
-            duration_sec: 1 / 10,
-            confidence: Math.max(0, 1 - psnr / 100),
           });
         }
       }
@@ -284,4 +159,28 @@ function detectVideoTransitions(framesDir: string): TransitionFrame[] {
   }
 
   return transitions;
+}
+
+function parseMotionResponse(
+  raw: string,
+  transitions: TransitionFrame[]
+): MotionAnalysisResult {
+  let parsed: Partial<MotionAnalysisResult> = {};
+
+  try {
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (jsonMatch) parsed = JSON.parse(jsonMatch[0]);
+  } catch {
+    // use defaults
+  }
+
+  return {
+    motion_principles: parsed.motion_principles || [],
+    animations: parsed.animations || [],
+    transitions,
+    interaction_philosophy:
+      parsed.interaction_philosophy || "See raw analysis",
+    most_memorable_animation: parsed.most_memorable_animation || null,
+    raw_analysis: raw,
+  };
 }

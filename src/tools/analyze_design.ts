@@ -2,27 +2,22 @@ import { existsSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { log } from "../logger.js";
 import { VisionClient } from "../vision/client.js";
-import {
-  video_to_frames,
-  readFramesAsBase64,
-} from "../analyzers/video_to_frames.js";
+import { video_to_frames, readFramesAsBase64 } from "../analyzers/video_to_frames.js";
 import { detect_scroll_segments } from "../analyzers/detect_scroll_segments.js";
 import { analyze_layout } from "../analyzers/analyze_layout.js";
 import { analyze_typography } from "../analyzers/analyze_typography.js";
 import { analyze_motion_from_frames } from "../analyzers/analyze_motion.js";
+import { design_uniqueness } from "./design_uniqueness.js";
+import { writeAnalysisFiles } from "./analysis_writer.js";
 import { Reference, makeError } from "./types.js";
 
 /**
- * Orchestrator tool: calls all layer-specific analyzers and aggregates results.
- *
- * Internally delegates to:
- *   - Layer 1: analyze_layout  (grid, spacing, composition, hierarchy)
- *   - Layer 2: analyze_typography (fonts, scale, text animations)
- *   - Layer 3: analyze_scroll (scroll segments, pixel shifts)
- *   - Layer 4: analyze_motion (transitions, per-animation details)
- *
- * For finer-grained analysis, use the individual tools:
- *   analyze_layout, analyze_typography, analyze_scroll, reverse_engineer_animation
+ * Full design analysis orchestrator.
+ * 1. Extract frames
+ * 2. Run all layer-specific analyzers
+ * 3. Run design_uniqueness (30-second test)
+ * 4. Write results to analysis/*.md files
+ * 5. Return summary + file paths
  */
 export async function analyze_design(
   reference: Reference,
@@ -31,103 +26,105 @@ export async function analyze_design(
   log.info("analyze_design (orchestrator) called", { reference });
 
   try {
-    const resolvedPath = reference.path;
-
-    if (!existsSync(resolvedPath)) {
-      return makeError(
-        "FILE_NOT_FOUND",
-        `File not found: ${resolvedPath}.`
-      );
+    if (!existsSync(reference.path)) {
+      return makeError("FILE_NOT_FOUND", `File not found: ${reference.path}.`);
     }
+
+    const ext = extname(reference.path).toLowerCase();
+    const videoExts = [".mp4", ".mov", ".avi", ".webm", ".mkv", ".m4v"];
+    const isVideo = videoExts.includes(ext);
 
     let framesDir: string | null = null;
     let images: string[] = [];
-    let isVideo = false;
+    let animImages: string[] = [];
 
-    const ext = extname(resolvedPath).toLowerCase();
-    const videoExts = [".mp4", ".mov", ".avi", ".webm", ".mkv", ".m4v"];
-
-    if (videoExts.includes(ext)) {
-      isVideo = true;
-      log.info("Input is video, extracting frames (standard + animation)", {
-        path: resolvedPath,
-      });
-
-      // Standard frames for layout/typography
-      const standardFrames = video_to_frames(resolvedPath, "standard");
+    if (isVideo) {
+      const standardFrames = video_to_frames(reference.path, "standard");
       framesDir = standardFrames.frames_dir;
-      images = readFramesAsBase64(framesDir, 20);
+      images = readFramesAsBase64(framesDir, 10);
 
-      if (standardFrames.frame_count === 0) {
-        return makeError(
-          "NO_FRAMES_EXTRACTED",
-          `No frames could be extracted from video: ${resolvedPath}.`
-        );
-      }
-    } else if (reference.type === "directory" || !ext) {
-      return makeError(
-        "UNSUPPORTED_TYPE",
-        "analyze_design does not support directory input. Use individual tools for targeted analysis."
-      );
+      const animFrames = video_to_frames(reference.path, "animation");
+      animImages = readFramesAsBase64(animFrames.frames_dir, 40);
     } else {
-      log.info("Input is image, reading directly", { path: resolvedPath });
-      const data = readFileSync(resolvedPath);
+      const data = readFileSync(reference.path);
       images = [data.toString("base64")];
+      animImages = images;
     }
 
     if (images.length === 0) {
-      return makeError(
-        "NO_IMAGES",
-        "No images could be read from the input."
-      );
+      return makeError("NO_IMAGES", "No images could be read.");
     }
 
-    // ── Layer 1: Layout (grid, spacing, composition, hierarchy) ──
+    const sourceName = reference.name || extname(reference.path)
+      ? reference.path.split("/").pop() || "design"
+      : "design";
+
+    // Layer 1: Layout
     log.info("Layer 1: Analyzing layout");
-    const layoutAnalysis = await analyze_layout(images, visionClient);
+    const layout = await analyze_layout(images, visionClient);
 
-    // ── Layer 2: Typography (fonts, scale, text animations) ──
+    // Layer 2: Typography
     log.info("Layer 2: Analyzing typography");
-    const typographyAnalysis = await analyze_typography(images, visionClient);
+    const typography = await analyze_typography(animImages, visionClient);
 
-    // ── Layer 3 & 4: Scroll + Motion (video only) ──
-    let scrollSegments = null;
-    let motionAnalysis = null;
-
+    // Layer 3: Scroll (video only)
+    let scroll = null;
     if (isVideo && framesDir) {
-      // Layer 3: Scroll detection
-      log.info("Layer 3: Detecting scroll segments");
       try {
-        scrollSegments = detect_scroll_segments(framesDir);
-      } catch (err) {
-        log.warn("Scroll detection failed, skipping", { error: String(err) });
+        scroll = detect_scroll_segments(framesDir);
+      } catch {
+        // non-critical
       }
+    }
 
-      // Layer 4: Motion (uses animation frames for better temporal resolution)
-      log.info("Layer 4: Analyzing motion");
+    // Layer 4: Motion (video only)
+    let motion = null;
+    if (isVideo && animImages.length > 0) {
       try {
-        const animFrames = video_to_frames(resolvedPath, "animation");
-        motionAnalysis = await analyze_motion_from_frames(
+        const animFrames = video_to_frames(reference.path, "animation");
+        motion = await analyze_motion_from_frames(
           animFrames.frames_dir,
-          visionClient,
-          false
+          visionClient
         );
       } catch (err) {
-        log.warn("Motion analysis failed, skipping", { error: String(err) });
+        log.warn("Motion analysis failed", { error: String(err) });
       }
     }
 
+    // Design uniqueness (30-second test)
+    log.info("Running design uniqueness analysis");
+    let uniqueness = null;
+    try {
+      uniqueness = await design_uniqueness(reference, visionClient);
+    } catch (err) {
+      log.warn("Design uniqueness analysis failed", { error: String(err) });
+    }
+
+    // Write files
+    log.info("Writing analysis files");
+    const fileOutput = writeAnalysisFiles(sourceName, {
+      layout: layout as unknown as Record<string, unknown>,
+      typography: typography as unknown as Record<string, unknown>,
+      motion: motion as unknown as Record<string, unknown>,
+      scroll: scroll as unknown as Record<string, unknown>,
+      uniqueness: uniqueness as unknown as Record<string, unknown>,
+    });
+
     return {
-      layer_1_layout: layoutAnalysis,
-      layer_2_typography: typographyAnalysis,
-      layer_3_scroll: scrollSegments,
-      layer_4_motion: motionAnalysis,
-      source: resolvedPath,
-      is_video: isVideo,
+      summary: fileOutput.files["summary.md"]
+        ? `Analysis written to ${fileOutput.output_dir}/`
+        : "Analysis complete",
+      files: fileOutput.files,
+      data: {
+        layout,
+        typography,
+        scroll,
+        motion,
+        uniqueness,
+      },
+      source: reference.path,
       recommendation:
-        isVideo
-          ? "For deeper animation analysis, use reverse_engineer_animation with the same video. For component-level detail, use reverse_engineer_component."
-          : "For animation analysis, a video recording is needed. Consider recording the design as a video.",
+        "For focused analysis, use individual tools: analyze_layout, analyze_typography, analyze_scroll, reverse_engineer_animation, or design_uniqueness.",
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

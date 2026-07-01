@@ -2,67 +2,33 @@ import { existsSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { log } from "../logger.js";
 import { VisionClient } from "../vision/client.js";
-import {
-  video_to_frames,
-  readFramesAsBase64,
-  cropFramesToRegion,
-} from "../analyzers/video_to_frames.js";
+import { video_to_frames, readFramesAsBase64, cropFramesToRegion } from "../analyzers/video_to_frames.js";
 import { Reference, Region, makeError } from "./types.js";
 
-const COMPONENT_SYSTEM_PROMPT = `You are a senior frontend engineer reverse-engineering a SINGLE component from video frames.
+const COMPONENT_PROMPT = `You are reverse-engineering a single component from cropped frames.
 
-The frames are CROPPED to show ONLY this component. Ignore everything outside.
+PRINCIPLES:
+1. Describe what you see visually, not what you assume is implemented
+2. For every estimate, include a confidence score (0-1)
+3. List alternatives when uncertain
 
-Your job: reverse-engineer every implementation detail a frontend engineer would need to build this component.
+Focus on:
+- What IS this component? (button, card, input, modal, etc.)
+- What is its visual structure? (describe the layers/children you see)
+- What MECHANISM might create this visual? (flexbox row? CSS grid? absolute positioning?)
+- What STATES are visible? (any hover, active, focus, disabled state visible in frames?)
+- What ANIMATION does this component have?
 
-1. Component identity — what is this component? (button, card, input, modal, nav item, hero section, etc.)
-
-2. HTML structure — describe the DOM tree:
-   - Every element and its role
-   - Parent-child relationships
-   - Semantic HTML elements used (or suggested)
-
-3. CSS layout — how is this component positioned in the page?
-   - Display type: flex, grid, block, inline, absolute, fixed, sticky
-   - Sizing: width, height (estimates in px/rem/%), min/max constraints
-   - Margin/Padding (estimate values)
-   - Z-index / stacking context
-
-4. Styling details:
-   - Background: color, gradient, image, rounded corners (border-radius estimate)
-   - Border: width, style, color, radius
-   - Shadow: box-shadow values (estimate)
-   - Typography: font family, size, weight, color, line-height, letter-spacing, text-align
-   - Any pseudo-element content (::before, ::after)
-
-5. States (if interactive):
-   - Default
-   - Hover
-   - Active / pressed
-   - Focus
-   - Disabled
-   - Loading
-
-6. Animation within this component:
-   - What animates? When? How?
-   - Duration, easing, delay
-   - Stagger? (if multiple children)
-
-7. Accessibility:
-   - ARIA role (implied or needed)
-   - Keyboard interaction
-   - Focus management
-   - Screen reader text
-
-Return **valid JSON only** with this structure:
+Return **valid JSON only**:
 {
-  "component_type": "button / card / input / nav-item / hero-section / etc.",
-  "html_structure": "div.card > img.card-image + div.card-body > h3.card-title + p.card-description + button.card-cta",
-  "css_layout": {"display": "flex", "flex_direction": "column", "gap_estimate": "16px", "width_estimate": "320px", "padding_estimate": "24px", "position_relation": "static within a flex grid"},
-  "styling": {"background": "linear-gradient(135deg, #667eea 0%, #764ba2 100%)", "border_radius": "12px", "box_shadow": "0 4px 6px -1px rgba(0,0,0,0.1), 0 2px 4px -2px rgba(0,0,0,0.1)", "typography": {"font_family": "Inter", "title_size": "20px", "title_weight": "600", "title_color": "#1a1a1a", "body_size": "14px", "body_color": "#666"}},
-  "states": {"default": "solid background", "hover": "slight lift transform: translateY(-2px), shadow deepens"},
-  "animation": null,
-  "accessibility": {"implied_role": "article / button", "keyboard": "Enter/Space to activate if interactive", "focus": "outline: 2px solid blue; outline-offset: 2px"}
+  "component_type": {"guess": "Feature card", "confidence": 0.9},
+  "visual_structure": "Card with image on top, title below, description text, and CTA button at bottom. Layered as: card container → image → text stack → button.",
+  "layout_hypothesis": {"guess": "flexbox column, align-items: center", "confidence": 0.6, "alternatives": ["CSS grid with single column (0.2)", "block layout with margin (0.2)"]},
+  "states": {"observed": ["default"], "inferred": ["hover (likely shadow/translateY lift)", "active (likely darker background)"], "confidence": 0.3},
+  "animation": {"observed": [], "inferred_notes": "No animation visible for this component in frames"},
+  "styling_notes": {"border_radius": {"guess": "12px", "confidence": 0.4}, "shadow": {"guess": "subtle box-shadow, 0 4px 6px rgba(0,0,0,0.05)", "confidence": 0.3}},
+  "accessibility_notes": ["Likely needs role='article' or role='listitem'", "Image needs alt text", "Button needs accessible name"],
+  "implementation_notes": ["Straightforward card component", "Image aspect ratio is the main unknown"]
 }`;
 
 export async function reverse_engineer_component(
@@ -71,11 +37,7 @@ export async function reverse_engineer_component(
   region?: Region,
   element_description?: string
 ) {
-  log.info("reverse_engineer_component called", {
-    reference,
-    region,
-    element_description,
-  });
+  log.info("reverse_engineer_component called", { reference, region });
 
   try {
     if (!existsSync(reference.path)) {
@@ -88,17 +50,15 @@ export async function reverse_engineer_component(
 
     if (videoExts.includes(ext)) {
       if (region) {
-        const frameResult = video_to_frames(reference.path, "burst", 3);
-        const cropped = cropFramesToRegion(frameResult.frames_dir, {
-          x: region.x,
-          y: region.y,
-          width: region.width,
-          height: region.height,
+        const fr = video_to_frames(reference.path, "burst", 3);
+        const cropped = cropFramesToRegion(fr.frames_dir, {
+          x: region.x, y: region.y,
+          width: region.width, height: region.height,
         });
         images = readFramesAsBase64(cropped, 20);
       } else {
-        const frameResult = video_to_frames(reference.path, "animation");
-        images = readFramesAsBase64(frameResult.frames_dir, 30);
+        const fr = video_to_frames(reference.path, "animation");
+        images = readFramesAsBase64(fr.frames_dir, 30);
       }
     } else {
       const data = readFileSync(reference.path);
@@ -109,15 +69,15 @@ export async function reverse_engineer_component(
       return makeError("NO_IMAGES", "No images could be read from the input.");
     }
 
-    const componentDesc = element_description || region?.element_description || "the component in these frames";
+    const desc = element_description || region?.element_description || "the component in these frames";
     const contextHint = region
-      ? `The frames are CROPPED to show the region at [${region.x}, ${region.y}, ${region.width}x${region.height}].`
-      : "Analyze the most prominent component in these frames.";
+      ? `CROPPED view showing region [${region.x}, ${region.y}, ${region.width}x${region.height}].`
+      : "";
 
     const { result } = await visionClient.analyzeImages(
-      COMPONENT_SYSTEM_PROMPT,
+      COMPONENT_PROMPT,
       images,
-      `${contextHint} Reverse-engineer "${componentDesc}" — provide every implementation detail. Return JSON only.`
+      `${contextHint} Reverse-engineer "${desc}". For every estimate, include confidence score. If uncertain, say so. Return JSON only.`
     );
 
     let componentData: Record<string, unknown> = {};

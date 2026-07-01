@@ -4,41 +4,55 @@ import { readFramesAsBase64 } from "./video_to_frames.js";
 
 export interface LayoutRegion {
   type: string;
-  approximate_position: string;
+  position_description: string;
   description: string;
   visual_weight: "high" | "medium" | "low";
 }
 
 export interface LayoutAnalysis {
-  grid_system: string;
+  layout_principles: string[];
+  grid_type: { guess: string; confidence: number; alternatives: string[] };
   regions: LayoutRegion[];
-  spacing_pattern: string;
-  alignment: string;
-  visual_hierarchy: string;
+  spacing_principles: string;
+  alignment_principles: string;
+  hierarchy_description: string;
   responsive_indicators: string[];
+  measurements: Record<string, { estimate: string; confidence: number }>;
   raw_analysis: string;
 }
 
-const LAYOUT_SYSTEM_PROMPT = `You are a frontend engineer reverse-engineering a design's layout.
+const LAYOUT_SYSTEM_PROMPT = `You are reverse-engineering the layout of a design. Focus on PRINCIPLES first, then estimate measurements.
 
-Analyze ONLY layout, spacing, composition, and hierarchy. Ignore animation, typography specifics, colors.
+PHILOSOPHY: Vision models cannot reliably measure pixels. Always qualify estimates with confidence.
 
-Think step by step:
-1. Identify the grid system — is it a standard column grid? CSS grid? flexbox? How many columns?
-2. Identify every layout region — header, hero, content sections, sidebar, footer, cards, lists, forms. For each region, state its approximate bounding position (top/left/right/bottom) and visual weight (high/medium/low).
-3. Spacing — what is the consistent spacing unit? margins between sections? padding inside cards? gap between grid items?
-4. Alignment — left/center/right aligned? vertically centered? baseline alignment?
-5. Visual hierarchy — what element has the most visual weight? What draws the eye first? What is the reading order?
-6. Responsive indicators — does the layout seem adaptive? Are there any breakpoint hints? How would this layout collapse on mobile?
+STEP 1 — Identify layout principles (these are high confidence):
+- What grid philosophy does this use? (symmetric/asymmetric/masonry/magazine/free-form)
+- What is the compositional approach? (centered/offset/Z-pattern/F-pattern/radial/full-bleed)
+- How is white space used? (generous/tight/strategic/asymmetric)
+- What is the visual rhythm? (modular/editorial/卡片-based/horizontal-bands)
+
+STEP 2 — Estimate specific measurements (these are LOW confidence unless obvious):
+- If you estimate grid columns, say "likely 12 columns" NOT "12 columns"
+- If you estimate pixel values, say "roughly 80-120px" NOT "96px"
+- If uncertain about spacing, describe the RELATIVE proportions instead of exact values
+
+STEP 3 — For each estimate, provide a confidence score:
+- confidence > 0.8: Almost certain (visible column guides, clear gap pattern)
+- confidence 0.5-0.8: Reasonable guess based on visual patterns
+- confidence < 0.5: Speculative — clearly label as such
+
+IMPORTANT: It is BETTER to say "uncertain" than to guess wrong. Downstream models will check confidence scores and ignore low-confidence estimates.
 
 Return your analysis as **valid JSON only** with this structure:
 {
-  "grid_system": "CSS Grid, 12 columns, 24px gutter",
-  "regions": [{"type": "hero-header", "approximate_position": "top-full-width", "description": "Full-width hero with headline and CTA button", "visual_weight": "high"}],
-  "spacing_pattern": "8px base unit, 24px section margins, 16px card padding",
-  "alignment": "Left-aligned text with vertically centered hero content",
-  "visual_hierarchy": "Large hero headline first, then CTA button, then feature cards in Z-pattern",
-  "responsive_indicators": ["Likely collapses to single column below 768px", "Cards wrap from 3-col to 2-col to 1-col"]
+  "layout_principles": ["Symmetric 12-column grid", "Generous use of negative space", "Strong horizontal banding"],
+  "grid_type": {"guess": "12-column CSS grid with 24px gutter", "confidence": 0.65, "alternatives": ["8-column flexbox grid", "CSS Grid with asymmetric columns"]},
+  "regions": [{"type": "hero-header", "position_description": "top full-width", "description": "Full-width hero with headline and CTA", "visual_weight": "high"}],
+  "spacing_principles": "Consistent 8px unit system. Sections separated by roughly 2× the internal spacing. Cards have generous padding relative to content.",
+  "alignment_principles": "Left-aligned body text. Hero content vertically centered. Section headers aligned with grid. Decorative elements break alignment intentionally.",
+  "hierarchy_description": "Z-pattern: hero headline → CTA → feature cards. Largest to smallest visual weight.",
+  "responsive_indicators": ["Likely collapses to single column below ~768px", "Hero likely stacks vertically on mobile"],
+  "measurements": {"section_margin": {"estimate": "80-120px vertical between sections", "confidence": 0.4}, "content_max_width": {"estimate": "~1200px (typical landing page)", "confidence": 0.5}, "base_unit": {"estimate": "8px spacing unit", "confidence": 0.7}}
 }`;
 
 export async function analyze_layout(
@@ -50,10 +64,10 @@ export async function analyze_layout(
   const { result } = await visionClient.analyzeImages(
     LAYOUT_SYSTEM_PROMPT,
     imagesBase64,
-    "Reverse-engineer the layout of this design. Ignore animation, colors, and typography details. Focus ONLY on grid, spacing, composition, hierarchy. Return JSON only."
+    "Reverse-engineer the layout. First describe principles (high confidence), then estimate measurements (with confidence scores). If uncertain, say so. Return JSON only."
   );
 
-  return parseLayoutResponse(result, imagesBase64.length > 0);
+  return parseLayoutResponse(result);
 }
 
 export async function analyze_layout_from_frames(
@@ -66,24 +80,36 @@ export async function analyze_layout_from_frames(
   return analyze_layout(images, visionClient);
 }
 
-function parseLayoutResponse(raw: string, _hasImages: boolean): LayoutAnalysis {
+function parseLayoutResponse(raw: string): LayoutAnalysis {
   try {
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]);
-      return { ...parsed, raw_analysis: raw };
+      return {
+        layout_principles: parsed.layout_principles || [],
+        grid_type: parsed.grid_type || { guess: "unknown", confidence: 0, alternatives: [] },
+        regions: parsed.regions || [],
+        spacing_principles: parsed.spacing_principles || "See raw analysis",
+        alignment_principles: parsed.alignment_principles || "See raw analysis",
+        hierarchy_description: parsed.hierarchy_description || "See raw analysis",
+        responsive_indicators: parsed.responsive_indicators || [],
+        measurements: parsed.measurements || {},
+        raw_analysis: raw,
+      };
     }
   } catch {
     // fallback
   }
 
   return {
-    grid_system: "Could not parse structured data",
+    layout_principles: [],
+    grid_type: { guess: "Could not parse", confidence: 0, alternatives: [] },
     regions: [],
-    spacing_pattern: "See raw analysis",
-    alignment: "See raw analysis",
-    visual_hierarchy: "See raw analysis",
+    spacing_principles: "See raw analysis",
+    alignment_principles: "See raw analysis",
+    hierarchy_description: "See raw analysis",
     responsive_indicators: [],
+    measurements: {},
     raw_analysis: raw,
   };
 }

@@ -14,6 +14,7 @@ import { analyze_typography_tool } from "./tools/analyze_typography_tool.js";
 import { analyze_scroll_tool } from "./tools/analyze_scroll_tool.js";
 import { reverse_engineer_animation } from "./tools/reverse_engineer_animation.js";
 import { reverse_engineer_component } from "./tools/reverse_engineer_component.js";
+import { design_uniqueness } from "./tools/design_uniqueness.js";
 import { compare_designs } from "./tools/compare_designs.js";
 import { critique_design } from "./tools/critique_design.js";
 import { generate_implementation_spec } from "./tools/generate_implementation_spec.js";
@@ -21,7 +22,7 @@ import { extract_assets } from "./tools/extract_assets.js";
 
 const SERVER_INFO = {
   name: "design-analysis-mcp",
-  version: "2.0.0",
+  version: "3.0.0",
 };
 
 function errorContent(err: unknown) {
@@ -44,7 +45,7 @@ function okContent(data: unknown) {
 }
 
 async function main() {
-  log.info("Starting Design Analysis MCP Server v2");
+  log.info("Starting Design Analysis MCP Server v3");
 
   try {
     loadConfig();
@@ -220,7 +221,29 @@ async function main() {
   );
 
   // ──────────────────────────────────────────────
-  // 7. compare_designs
+  // 7. design_uniqueness — 30-second test
+  // ──────────────────────────────────────────────
+  server.registerTool(
+    "design_uniqueness",
+    {
+      description:
+        "Analyze what makes a design DISTINCTIVE and MEMORABLE. The '30-second test': if a designer watched this for 30 seconds, what 5 ideas would they remember 3 days later? Identifies the single most recognizable animation, interaction philosophy, top ideas worth borrowing, and things to avoid copying. Ignores layout/colors/typography specifics — focuses purely on interaction uniqueness.",
+      inputSchema: z.object({
+        reference: ReferenceSchema.describe("Design file (video or image path)"),
+      }),
+    },
+    async ({ reference }) => {
+      try {
+        const result = await design_uniqueness(reference, visionClient);
+        return okContent(result);
+      } catch (err) {
+        return errorContent(err);
+      }
+    }
+  );
+
+  // ──────────────────────────────────────────────
+  // 9. compare_designs
   // ──────────────────────────────────────────────
   server.registerTool(
     "compare_designs",
@@ -243,7 +266,7 @@ async function main() {
   );
 
   // ──────────────────────────────────────────────
-  // 8. critique_design
+  // 10. critique_design
   // ──────────────────────────────────────────────
   server.registerTool(
     "critique_design",
@@ -265,7 +288,7 @@ async function main() {
   );
 
   // ──────────────────────────────────────────────
-  // 9. generate_implementation_spec
+  // 11. generate_implementation_spec
   // ──────────────────────────────────────────────
   server.registerTool(
     "generate_implementation_spec",
@@ -287,7 +310,7 @@ async function main() {
   );
 
   // ──────────────────────────────────────────────
-  // 10. extract_assets
+  // 12. extract_assets
   // ──────────────────────────────────────────────
   server.registerTool(
     "extract_assets",
@@ -313,7 +336,7 @@ async function main() {
   // ──────────────────────────────────────────────
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  log.info("Design Analysis MCP Server v2 ready — 10 tools registered");
+  log.info("Design Analysis MCP Server v3 ready — 11 tools registered");
 }
 
 main().catch((err) => {
